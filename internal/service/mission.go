@@ -26,10 +26,8 @@ func (s *MissionService) Activate(ctx context.Context,principal Principal,reques
 	if err!=nil{return mission.Mission{},compliance.Case{},err}
 	caseValue:=compliance.Case{ID:store.NewID("cmp"),MissionID:id,DestinationCountry:current.DestinationCountry,Status:compliance.Pending,Version:1,UpdatedAt:now}
 	event,_:=audit.New(principal.UserID,requestID,"mission.activate","mission",id,"success",map[string]any{"compliance_case_id":caseValue.ID},now)
-	if err:=s.store.CommitMissionActivation(ctx,id,current.Status,review.Status,current.Version,now);err!=nil{
-		return review,caseValue,err
-	}
 	err=s.store.Transact(ctx,func(tx *sql.Tx)error{
+		if err:=s.store.UpdateMissionStatus(ctx,tx,id,current.Status,review.Status,current.Version,now);err!=nil{return err}
 		if err:=store.InsertCompliance(ctx,tx,caseValue);err!=nil{return err}
 		return store.InsertAudit(ctx,tx,event)
 	})

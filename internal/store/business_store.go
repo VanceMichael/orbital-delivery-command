@@ -43,19 +43,6 @@ func (s *Store) ComplianceByMission(ctx context.Context,missionID string)(compli
 
 func (s *Store) UpdateMissionStatus(ctx context.Context,q Querier,id string,from,to mission.Status,version int64,now time.Time) error {result,err:=q.ExecContext(ctx,`UPDATE missions SET status=?,version=version+1,updated_at=? WHERE id=? AND status=? AND version=?`,to,formatTime(now),id,from,version);if err!=nil{return mapError("store.update_mission","mission",id,err)};count,_:=result.RowsAffected();if count==0{return platform.Wrap(platform.ErrVersion,"store.update_mission","mission",id,"mission changed concurrently",nil)};return nil}
 
-func (s *Store) CommitMissionActivation(
-	ctx context.Context,
-	id string,
-	from mission.Status,
-	to mission.Status,
-	version int64,
-	now time.Time,
-) error {
-	return s.Transact(ctx, func(tx *sql.Tx) error {
-		return s.UpdateMissionStatus(ctx, tx, id, from, to, version, now)
-	})
-}
-
 func InsertPayload(ctx context.Context,q Querier,value payload.Revision)error{_,err:=q.ExecContext(ctx,`INSERT INTO payload_revisions(id,mission_id,revision_number,status,manifest_digest,mass_grams,power_milliwatts,version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,value.ID,value.MissionID,value.Number,value.Status,value.ManifestDigest,value.MassGrams,value.PowerMilliwatts,value.Version,formatTime(value.CreatedAt),formatTime(value.UpdatedAt));if err!=nil{return mapError("store.insert_payload","revision",value.ID,err)};return nil}
 
 func (s *Store) Payload(ctx context.Context,id string)(payload.Revision,error){var value payload.Revision;var created,updated string;err:=s.db.QueryRowContext(ctx,`SELECT id,mission_id,revision_number,status,manifest_digest,mass_grams,power_milliwatts,version,created_at,updated_at FROM payload_revisions WHERE id=?`,id).Scan(&value.ID,&value.MissionID,&value.Number,&value.Status,&value.ManifestDigest,&value.MassGrams,&value.PowerMilliwatts,&value.Version,&created,&updated);if err!=nil{return payload.Revision{},mapError("store.payload","revision",id,err)};value.CreatedAt,_=parseTime(created);value.UpdatedAt,_=parseTime(updated);return value,nil}

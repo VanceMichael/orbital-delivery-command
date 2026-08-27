@@ -9,6 +9,7 @@ import (
 
 	"github.com/VanceMichael/orbital-delivery-command/internal/audit"
 	"github.com/VanceMichael/orbital-delivery-command/internal/auth"
+	"github.com/VanceMichael/orbital-delivery-command/internal/compliance"
 	"github.com/VanceMichael/orbital-delivery-command/internal/incident"
 	"github.com/VanceMichael/orbital-delivery-command/internal/mission"
 	"github.com/VanceMichael/orbital-delivery-command/internal/platform"
@@ -48,6 +49,28 @@ func TestMissionCreateAndActivateAtomically(t *testing.T){
 	stored,err:=database.Mission(ctx,created.ID);if err!=nil||stored.Status!=mission.UnderReview{t.Fatalf("stored=%+v err=%v",stored,err)}
 	storedClearance,err:=database.ComplianceByMission(ctx,created.ID);if err!=nil||storedClearance.ID!=clearance.ID{t.Fatalf("clearance=%+v err=%v",storedClearance,err)}
 	events,err:=database.AuditEvents(ctx,audit.Filter{ObjectID:created.ID,Limit:10});if err!=nil{t.Fatal(err)};if len(events)!=2{t.Fatalf("events=%d",len(events))}
+}
+
+func TestMissionActivateLeavesNoHalfStateOnAuditFailure(t *testing.T){
+	database:=serviceStore(t);ctx:=context.Background();missions:=NewMissionService(database);fixed:=time.Date(2026,8,27,12,0,0,0,time.UTC);missions.now=func()time.Time{return fixed};principal:=Principal{UserID:"operator",Role:auth.Operator}
+	created,err:=missions.Create(ctx,principal,"request-1",mission.CreateCommand{CustomerID:"cus_demo_id",Name:"SEA export mission",DestinationCountry:"SG"});if err!=nil{t.Fatalf("create: %v",err)}
+	// Force the compliance/audit transaction to fail by pre-inserting a compliance
+	// case for the mission, violating the mission_id UNIQUE constraint.
+	if _,err:=database.DB().ExecContext(ctx,`INSERT INTO compliance_cases(id,mission_id,destination_country,status,version,updated_at) VALUES(?,?,?,?,?,?)`,store.NewID("cmp"),created.ID,"SG",compliance.Pending,1,missions.now().Format(time.RFC3339Nano));err!=nil{t.Fatalf("seed conflicting case: %v",err)}
+	if _,_,err:=missions.Activate(ctx,principal,"request-2",created.ID);err==nil{t.Fatalf("expected activation to fail when compliance insert conflicts")}
+	// Mission must remain in Draft (not UnderReview) so it can be reactivated.
+	stored,err:=database.Mission(ctx,created.ID);if err!=nil{t.Fatalf("mission: %v",err)}
+	if stored.Status!=mission.Draft{t.Fatalf("mission left in %s half-state, want %s",stored.Status,mission.Draft)}
+	// No mission.activate audit event should have been recorded for the failed attempt.
+	events,err:=database.AuditEvents(ctx,audit.Filter{ObjectID:created.ID,Action:"mission.activate",Limit:10});if err!=nil{t.Fatal(err)}
+	if len(events)!=0{t.Fatalf("recorded %d activate events on failure, want 0",len(events))}
+	// After removing the conflicting case, reactivation should succeed and produce
+	// both a compliance case and an audit record.
+	if _,err:=database.DB().ExecContext(ctx,`DELETE FROM compliance_cases WHERE mission_id=?`,created.ID);err!=nil{t.Fatalf("clear conflicting case: %v",err)}
+	_,clearance,err:=missions.Activate(ctx,principal,"request-3",created.ID);if err!=nil{t.Fatalf("reactivate: %v",err)}
+	if stored,err:=database.Mission(ctx,created.ID);err!=nil||stored.Status!=mission.UnderReview{t.Fatalf("reactivated stored=%+v err=%v",stored,err)}
+	if _,err:=database.ComplianceByMission(ctx,created.ID);err!=nil{t.Fatalf("reactivated clearance: %v",err)}
+	_=clearance
 }
 
 func TestMissionCreateEnforcesRoleAndInput(t *testing.T){
